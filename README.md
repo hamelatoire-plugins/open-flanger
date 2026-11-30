@@ -1,5 +1,148 @@
 # Open Flanger
 
-A free, open-source stereo flanger plugin (VST3, CLAP and Audio Unit). The plugin itself arrives in the first pull request.
+A stereo flanger in VST3 and CLAP formats (plus Audio Unit on macOS), written in Rust with
+[nice-plug](https://codeberg.org/RustAudio/nice-plug) and egui: a very short delay swept by an
+LFO, locked to your song's tempo if you like, blended with the dry sound into a moving comb
+filter, with feedback for the jet-plane whoosh and a through-zero mode for the tape-flange
+sound.
+
+<img src="docs/screenshots/plugin.png" alt="Open Flanger in Flange mode: the comb filter's response across the spectrum with its notches, the swept delay over time for the left and right channels, the LFO's triangle with a dot for each channel, input and output meters with a dry/wet bar, and the modulation, delay and output controls" width="760">
+
+- **Two modes**: **Flange** (the swept delay against the dry signal) and **Through-zero** (the
+  swept delay against a fixed reference delay in the middle of the sweep, so the delay between
+  them passes through zero, as when two tape machines pass each other). Through-zero sounds
+  fullest at 100% mix, and with **Invert** it cancels at the zero point.
+- **Rate** from 0.02 to 10 Hz, or **synced** to the host's tempo from 8 bars to 1/32
+  (straight, dotted or triplet). Synced, the LFO follows the song position, so it sweeps the
+  same way on every playback. A **triangle** LFO for the classic even sweep, or a **sine**.
+- **Manual** (0.1 to 5 ms), the shortest delay, where the highest notches sit, and **Depth**
+  (0 to 5 ms), how far the LFO sweeps the delay up from there. At 0 depth it's a static comb.
+- **Stereo phase**: how far ahead the right channel's LFO runs of the left's, up to 180°.
+- **Feedback** from -90% to +90% for sharper, ringing peaks, through a high-cut and a soft clip
+  in the loop, so it stays musical and can't run away. Negative feedback gives the hollower
+  sound.
+- **Invert** flips the swept delay's polarity, swapping the notches and peaks.
+- **Mix** with the dry sound (50% gives the deepest notches, and at 0% the dry signal comes
+  through bit for bit) and **Output** gain.
+- The **comb filter's response** right now across the spectrum, the **sweep** of the delay over
+  time for both channels (with the zero point in Through-zero mode), the **LFO's shape** with
+  where each channel is in it, the mix, and **input and output meters**.
+- Mono or stereo, with no latency. Drag the corner to resize the window. Drag a knob up or down
+  to turn it, hold Shift for fine steps, and double-click to reset it.
+
+<img src="docs/screenshots/through-zero.png" alt="Open Flanger in Through-zero mode with Invert at 100% mix: the response with deep notches, and the sweep crossing a dashed reference line marked as the zero point" width="760">
+
+## How it works
+
+Each channel writes into its own delay line, up to 10 ms long. The swept tap reads it at a delay
+the LFO moves up from Manual by up to the Depth, using 4-point Hermite interpolation between
+samples, so the notches glide without zipper noise. In Through-zero mode a second, fixed
+reference tap reads the middle of the sweep and the wet signal is the average of the two, so
+the swept tap passes it without the dry signal ever being delayed. The wet signal goes back
+into the line through a one-pole high-cut and a soft clip, then is mixed with the dry signal.
+[`src/delay.rs`](src/delay.rs) and [`src/lfo.rs`](src/lfo.rs) are the building blocks, each
+with its own tests; [`src/flanger.rs`](src/flanger.rs) wires them together, and its `magnitude`
+draws the response view. Nothing is allocated on the audio thread.
+
+Decisions behind the design, and the alternatives that were turned down, are recorded in
+[`docs/adr/`](docs/adr). Check there before changing how something works. An ADR marked
+`proposed` isn't built on `main` yet.
+
+## Building
+
+```sh
+cargo xtask bundle flanger --release
+```
+
+This writes `target/bundled/OpenFlanger.vst3` and `OpenFlanger.clap`. On Windows, copy them to
+`C:\Program Files\Common Files\VST3` and `C:\Program Files\Common Files\CLAP`, or use the
+installer below.
+
+Every push to `main` and every pull request is built for Windows, Linux and macOS (universal:
+Apple Silicon and Intel) by `.github/workflows/build.yml`. The bundles are attached to each run
+as artifacts. A pull request that only changes the website or documentation (`site/`, `docs/`,
+`.claude/`, `.github/workflows/pages.yml` or any `.md` file) skips the build steps, so its
+required checks pass at once.
+
+The macOS build also has `OpenFlanger.component`, an Audio Unit for Logic, GarageBand and other
+hosts that only load Audio Units. It's the CLAP wrapped with
+[clap-wrapper](https://github.com/free-audio/clap-wrapper), with the CLAP inside it, so it works
+on its own. To build it on a Mac, run `./au/build.sh` after
+`cargo xtask bundle-universal flanger --release`. CI checks it with Apple's `auval`.
+
+The macOS builds aren't signed, so macOS blocks them at first. After copying them to
+`~/Library/Audio/Plug-Ins/VST3`, `~/Library/Audio/Plug-Ins/CLAP` and
+`~/Library/Audio/Plug-Ins/Components`, clear the quarantine flag with
+`xattr -dr com.apple.quarantine` on each bundle.
+
+There's also a standalone app:
+
+```sh
+cargo run --release --bin flanger-standalone -- --input-device ""
+```
+
+An empty `--input-device` lists the available inputs. Pass one of the names to process it. If
+WASAPI complains about the buffer size, pass `--sample-rate` and `--period-size` to match the
+interface, such as `--sample-rate 44100 --period-size 1024`. The standalone has no transport,
+so a synced LFO runs at 120 BPM.
+
+### Installing on Windows with the wizard
+
+Download `open-flanger-<version>-windows-setup.exe` from the
+[latest release](https://github.com/hamelatoire-plugins/open-flanger/releases/latest) and run
+it. It asks for administrator rights, then has a checkbox for each format: VST3 goes to
+`C:\Program Files\Common Files\VST3` and CLAP to `C:\Program Files\Common Files\CLAP`. Run it
+again to update. The installer isn't signed, so SmartScreen may warn about it. Choose
+"More info", then "Run anyway".
+
+To build the installer yourself, install [Inno Setup](https://jrsoftware.org/isinfo.php) 6,
+bundle the plugin, then run `installer/windows/build.ps1`:
+
+```powershell
+cargo xtask bundle flanger --release
+./installer/windows/build.ps1
+```
+
+It writes the installer to `target/installer/`.
+
+## Tests
+
+```sh
+cargo test --lib
+```
+
+The tests check that mix 0 passes the input through bit for bit (negative zero, denormals and
+loud peaks included) in both modes, that depth 0 is a pure delayed copy, that Hermite
+interpolation is exact on whole delays and straight lines, that the LFO sweeps the delay from
+Manual up by the Depth, that Stereo phase offsets the right channel, that the comb's notches
+and the gain the engine measures match the response the editor draws (with feedback, invert
+and through-zero), that through-zero crosses the reference tap and cancels at the zero point
+when inverted, that nothing produces NaNs or denormals at extreme settings or from NaN and
+infinite input and the tail decays to silence, that it stays bounded at maximum positive and
+negative feedback, the soft clip, the synced rates and the phase locked to the song position,
+mono input, that switching mode or polarity doesn't click, and that processing never
+allocates.
+
+## Releases
+
+To publish a [release](https://github.com/hamelatoire-plugins/open-flanger/releases), add a
+label to the pull request before merging it:
+
+| Label           | Example         |
+| --------------- | --------------- |
+| `release:patch` | 0.1.4 → 0.1.5   |
+| `release:minor` | 0.1.4 → 0.2.0   |
+| `release:major` | 0.1.4 → 1.0.0   |
+
+A merge without one of these labels publishes nothing. The release has the VST3 and CLAP
+bundles for Windows, Linux and macOS attached, the Audio Unit in the macOS zip, and the Windows
+installer. To publish a specific version, push a tag such as `v0.2.0`. See
+[ADR 0008](docs/adr/0008-release-label-on-the-pull-request.md).
+
+After a release, run `/update-website` in Claude Code. The skill in
+`.claude/skills/update-website/` compares the site in `site/` with what the release contains,
+then opens a pull request for whatever is out of date.
+
+## Licence
 
 GPL-3.0-or-later; see `COPYING`.
