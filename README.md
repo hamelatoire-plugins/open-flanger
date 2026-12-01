@@ -24,6 +24,10 @@ sound.
 - **Invert** flips the swept delay's polarity, swapping the notches and peaks.
 - **Mix** with the dry sound (50% gives the deepest notches, and at 0% the dry signal comes
   through bit for bit) and **Output** gain.
+- **Factory presets**: Gentle Sweep, Jet Plane, Hollow Tube, Wide Swirl, Metal Comb, Quick
+  Shimmer, Tape Pass, Vanishing Point, and the tempo-synced One-Bar Sweep, Quarter Throb and
+  Four-Bar Pass. They set everything but the output level. The menu shows a preset's name
+  until a knob moves.
 - The **comb filter's response** right now across the spectrum, the **sweep** of the delay over
   time for both channels (with the zero point in Through-zero mode), the **LFO's shape** with
   where each channel is in it, the mix, and **input and output meters**.
@@ -120,8 +124,9 @@ and through-zero), that through-zero crosses the reference tap and cancels at th
 when inverted, that nothing produces NaNs or denormals at extreme settings or from NaN and
 infinite input and the tail decays to silence, that it stays bounded at maximum positive and
 negative feedback, the soft clip, the synced rates and the phase locked to the song position,
-mono input, that switching mode or polarity doesn't click, and that processing never
-allocates.
+mono input, that switching mode or polarity doesn't click, that every preset names real
+parameters in range, sets them when applied and is recognised until a knob moves, and that
+processing never allocates.
 
 ## Releases
 
