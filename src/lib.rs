@@ -7,6 +7,7 @@ pub mod delay;
 mod editor;
 pub mod flanger;
 pub mod lfo;
+pub mod presets;
 
 use flanger::{BlockSettings, Flanger, Mode, SampleSettings, MAX_CHANNELS, MAX_DEPTH_MS, MAX_FEEDBACK, MAX_MANUAL_MS, MIN_DELAY_MS};
 use lfo::{Division, Rate, Shape};
