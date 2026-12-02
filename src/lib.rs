@@ -218,6 +218,10 @@ pub struct FlangerParams {
     pub mix: FloatParam,
     #[id = "output"]
     pub output: FloatParam,
+    /// Which view the editor shows. Not a parameter: hosts don't automate it, and it's saved
+    /// with the session (ADR 0012).
+    #[persist = "advanced_view"]
+    pub advanced_view: Arc<AtomicBool>,
 }
 
 fn ms_to_string(v: f32) -> String {
@@ -268,11 +272,29 @@ impl Default for FlangerParams {
                 .with_smoother(SmoothingStyle::Linear(30.0))
                 .with_step_size(0.1)
                 .with_unit(" dB"),
+            advanced_view: Arc::new(AtomicBool::new(false)),
         }
     }
 }
 
 impl FlangerParams {
+    /// The names of the controls only the advanced view shows that are away from their
+    /// defaults, so the simple view can say that something it hides is shaping the sound.
+    pub fn hidden_changes(&self) -> Vec<&'static str> {
+        fn changed<P: Param>(param: &P) -> bool {
+            param.unmodulated_normalized_value() != param.default_normalized_value()
+        }
+        [
+            ("Shape", changed(&self.shape)),
+            ("Manual", changed(&self.manual)),
+            ("Stereo phase", changed(&self.stereo_phase)),
+            ("Invert", changed(&self.invert)),
+        ]
+        .into_iter()
+        .filter_map(|(name, changed)| changed.then_some(name))
+        .collect()
+    }
+
     pub fn lfo_rate(&self) -> Rate {
         if self.sync.value() {
             Rate::Sync(self.division.value().division())
@@ -472,6 +494,38 @@ mod tests {
         assert_eq!(block.stereo_phase, 0.25);
         assert!(!block.invert);
         assert_eq!(params.output.value(), 0.0);
+    }
+
+    /// Sets a parameter the way a host does.
+    fn set_plain<P: Param>(param: &P, value: P::Plain) {
+        // SAFETY: the parameter outlives the call, and nothing else reads it meanwhile.
+        unsafe { param.as_ptr()._internal_set_normalized_value(param.preview_normalized(value)) };
+    }
+
+    #[test]
+    fn simple_view_flags_hidden_controls_that_shape_the_sound() {
+        let params = FlangerParams::default();
+        assert!(params.hidden_changes().is_empty());
+        set_plain(&params.manual, 2.0);
+        set_plain(&params.invert, true);
+        assert_eq!(params.hidden_changes(), ["Manual", "Invert"]);
+        set_plain(&params.shape, ShapeParam::Sine);
+        assert_eq!(params.hidden_changes(), ["Shape", "Manual", "Invert"]);
+        // Controls the simple view shows don't count.
+        set_plain(&params.depth, 5.0);
+        set_plain(&params.feedback, 0.7);
+        assert_eq!(params.hidden_changes().len(), 3);
+    }
+
+    #[test]
+    fn the_view_is_saved_with_the_session() {
+        let params = FlangerParams::default();
+        params.advanced_view.store(true, Ordering::Relaxed);
+        let saved = params.serialize_fields();
+        let loaded = FlangerParams::default();
+        assert!(!loaded.advanced_view.load(Ordering::Relaxed));
+        loaded.deserialize_fields(&saved);
+        assert!(loaded.advanced_view.load(Ordering::Relaxed));
     }
 
     #[test]
