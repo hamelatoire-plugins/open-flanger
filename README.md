@@ -38,6 +38,10 @@ bottom row widened:
   Shimmer, Tape Pass, Vanishing Point, and the tempo-synced One-Bar Sweep, Quarter Throb and
   Four-Bar Pass. They set everything but the output level. The menu shows a preset's name
   until a knob moves.
+- **User presets**: save the current settings under a name, load them later from the same
+  menu, and delete them. Each is a JSON file in `Documents\Hamelatoire\Open Flanger\Presets`
+  (on macOS, `~/Library/Audio/Presets/Hamelatoire/Open Flanger/Presets`), so you can copy or
+  share it. The Folder button opens the folder. See [ADR 0013](docs/adr/0013-user-presets.md).
 - The **comb filter's response** right now across the spectrum, the **sweep** of the delay over
   time for both channels (with the zero point in Through-zero mode), the **LFO's shape** with
   where each channel is in it, the mix, and **input and output meters**.

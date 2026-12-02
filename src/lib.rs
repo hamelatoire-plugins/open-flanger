@@ -1,13 +1,14 @@
 use nice_plug::prelude::*;
 use nice_plug_egui::EguiEditorState;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 pub mod delay;
 mod editor;
 pub mod flanger;
 pub mod lfo;
 pub mod presets;
+pub mod user_presets;
 
 use flanger::{BlockSettings, Flanger, Mode, SampleSettings, MAX_CHANNELS, MAX_DEPTH_MS, MAX_FEEDBACK, MAX_MANUAL_MS, MIN_DELAY_MS};
 use lfo::{Division, Rate, Shape};
@@ -222,6 +223,9 @@ pub struct FlangerParams {
     /// with the session (ADR 0012).
     #[persist = "advanced_view"]
     pub advanced_view: Arc<AtomicBool>,
+    /// The user preset the menu last loaded or saved, by name (ADR 0013). Not a parameter.
+    #[persist = "user-preset"]
+    pub user_preset: Arc<RwLock<String>>,
 }
 
 fn ms_to_string(v: f32) -> String {
@@ -273,6 +277,7 @@ impl Default for FlangerParams {
                 .with_step_size(0.1)
                 .with_unit(" dB"),
             advanced_view: Arc::new(AtomicBool::new(false)),
+            user_preset: Arc::new(RwLock::new(String::new())),
         }
     }
 }
