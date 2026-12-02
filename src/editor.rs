@@ -133,6 +133,7 @@ impl NiceEguiApp for FlangerEditor {
         }
         self.history.push_back(snapshot(shared));
         let (meters, history) = (&self.meters, &self.history);
+        let advanced = params.advanced_view.load(Ordering::Relaxed);
         ui.ctx().request_repaint();
 
         ResizableWindow::new("resize")
@@ -145,7 +146,9 @@ impl NiceEguiApp for FlangerEditor {
                     let full = ui.available_rect_before_wrap();
                     ui.allocate_rect(full, Sense::hover());
                     let gap = 10.0;
-                    let bottom = Rect::from_min_max(Pos2::new(full.left(), full.bottom() - 150.0), full.max);
+                    // The simple view has one row of five knobs, so the graphs get the rest.
+                    let bottom_height = if advanced { 150.0 } else { 120.0 };
+                    let bottom = Rect::from_min_max(Pos2::new(full.left(), full.bottom() - bottom_height), full.max);
                     let top = Rect::from_min_max(full.min, Pos2::new(full.right(), bottom.top() - gap));
                     let meters_rect = Rect::from_min_max(Pos2::new(top.right() - 120.0, top.top()), top.max);
                     let lfo_rect = Rect::from_min_max(
@@ -161,7 +164,14 @@ impl NiceEguiApp for FlangerEditor {
                     sweep_view(ui, sweep_rect, params, shared, history);
                     lfo_view(ui, lfo_rect, params, shared);
                     level_meters(ui, meters_rect, meters, shared, params);
-                    controls(ui, setter, bottom, params, shared);
+                    if advanced {
+                        controls(ui, setter, bottom, params, shared, true);
+                    } else {
+                        let toggles_rect = Rect::from_min_max(Pos2::new(bottom.right() - 300.0, bottom.top()), bottom.max);
+                        let knobs_rect = Rect::from_min_max(bottom.min, Pos2::new(toggles_rect.left() - gap, bottom.bottom()));
+                        controls(ui, setter, knobs_rect, params, shared, false);
+                        simple_toggles(ui, setter, toggles_rect, params);
+                    }
                 });
             });
     }
@@ -193,6 +203,16 @@ fn top_bar(ui: &mut egui::Ui, gui: &GuiContext, setter: &ParamSetter, params: &F
                 && mode != m
             {
                 set(setter, &params.mode, m);
+            }
+        }
+        ui.add_space(20.0);
+        let advanced = params.advanced_view.load(Ordering::Relaxed);
+        for (text, value, hover) in [
+            ("SIMPLE", false, "The main controls only. The hidden ones keep working as set"),
+            ("ADVANCED", true, "Every control: the LFO shape, manual, stereo phase and invert"),
+        ] {
+            if ui.add_sized([84.0, 22.0], egui::Button::selectable(advanced == value, text)).on_hover_text(hover).clicked() {
+                params.advanced_view.store(value, Ordering::Relaxed);
             }
         }
         ui.add_space(20.0);
@@ -446,19 +466,57 @@ fn choice(ui: &mut egui::Ui, area: Rect, options: [(&str, &str, bool); 2]) -> Op
     clicked
 }
 
-/// The three sections of knobs along the bottom.
-fn controls(ui: &mut egui::Ui, setter: &ParamSetter, rect: Rect, params: &FlangerParams, shared: &Shared) {
+/// The simple view's switch for the rate, and a warning when a control it hides is shaping the
+/// sound.
+fn simple_toggles(ui: &mut egui::Ui, setter: &ParamSetter, rect: Rect, params: &FlangerParams) {
+    ui.painter().rect_filled(rect, 6.0, PANEL);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(12.0)));
+    let ui = &mut child;
+    ui.spacing_mut().item_spacing = Vec2::new(4.0, 7.0);
+
+    let sync = params.sync.value();
+    ui.horizontal(|ui| {
+        ui.add_sized([60.0, 22.0], egui::Label::new(RichText::new("Rate").color(TEXT)));
+        for (i, (text, hover, selected)) in [
+            ("Hz", "A free rate in Hz", !sync),
+            ("SYNC", "Lock the rate to the host's tempo, and the LFO to the song position while it plays", sync),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if ui.add_sized([80.0, 22.0], egui::Button::selectable(selected, text)).on_hover_text(hover).clicked() && !selected {
+                set(setter, &params.sync, i == 1);
+            }
+        }
+    });
+    let hidden = params.hidden_changes();
+    if !hidden.is_empty() {
+        let text = format!("Also set in Advanced: {}", hidden.join(", "));
+        let label = egui::Label::new(RichText::new(text).size(11.0).color(NEGATIVE)).truncate().sense(Sense::click());
+        if ui.add(label).on_hover_text("These controls are hidden here but still shape the sound. Click to show them").clicked() {
+            params.advanced_view.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The knobs along the bottom: the simple view's five, or the advanced view's ten in three
+/// sections.
+fn controls(ui: &mut egui::Ui, setter: &ParamSetter, rect: Rect, params: &FlangerParams, shared: &Shared, advanced: bool) {
     let gap = 10.0;
-    let cell = (rect.width() - 2.0 * gap) / 10.0;
+    // The simple view has the modulation's rate and depth, the feedback and the mix and output.
+    let cells = if advanced { 10.0 } else { 5.0 };
+    let cell = (rect.width() - 2.0 * gap) / cells;
     let mut left = rect.left();
     let mut section = |cells: f32| {
         let r = Rect::from_min_max(Pos2::new(left, rect.top()), Pos2::new(left + cells * cell, rect.bottom()));
         left = r.right() + gap;
         r
     };
-    let mod_rect = section(5.0);
-    let delay_rect = section(3.0);
+    let mod_rect = section(if advanced { 5.0 } else { 2.0 });
+    let delay_rect = section(if advanced { 3.0 } else { 1.0 });
     let out_rect = section(2.0);
+    // The feedback is the delay section's first knob in the simple view, its second in the advanced.
+    let feedback_cell = if advanced { 1 } else { 0 };
     let knob_area = |r: Rect, i: usize| Rect::from_min_size(Pos2::new(r.left() + cell * i as f32, r.top() + 30.0), Vec2::new(cell, 84.0));
     let button_area = |r: Rect, i: usize| {
         Rect::from_min_max(
@@ -480,39 +538,41 @@ fn controls(ui: &mut egui::Ui, setter: &ParamSetter, rect: Rect, params: &Flange
         knob(ui, setter, &params.rate, "RATE", "The LFO's speed in cycles per second", true, 0.0, knob_area(mod_rect, 0));
     }
     knob(ui, setter, &params.depth, "DEPTH", "How far the LFO sweeps the delay up from the manual delay, in ms. 0 is a static comb", true, 0.0, knob_area(mod_rect, 1));
-    knob(
-        ui,
-        setter,
-        &params.stereo_phase,
-        "STEREO",
-        "How far ahead the right channel's LFO runs of the left's. 180° sweeps them in opposite directions",
-        stereo,
-        0.0,
-        knob_area(mod_rect, 2),
-    );
-    if let Some(i) = choice(
-        ui,
-        button_area(mod_rect, 3),
-        [
-            ("Hz", "A free rate in Hz", !sync),
-            ("SYNC", "Lock the rate to the host's tempo, and the LFO to the song position while it plays", sync),
-        ],
-    ) {
-        set(setter, &params.sync, i == 1);
-    }
-    let shape = params.shape.value();
-    if let Some(i) = choice(
-        ui,
-        button_area(mod_rect, 4),
-        [
-            ("TRIANGLE", "A steady sweep at an even speed, the classic flanger", shape == ShapeParam::Triangle),
-            ("SINE", "A smooth sweep that lingers at each end", shape == ShapeParam::Sine),
-        ],
-    ) {
-        set(setter, &params.shape, if i == 0 { ShapeParam::Triangle } else { ShapeParam::Sine });
-    }
+    if advanced {
+        knob(
+            ui,
+            setter,
+            &params.stereo_phase,
+            "STEREO",
+            "How far ahead the right channel's LFO runs of the left's. 180° sweeps them in opposite directions",
+            stereo,
+            0.0,
+            knob_area(mod_rect, 2),
+        );
+        if let Some(i) = choice(
+            ui,
+            button_area(mod_rect, 3),
+            [
+                ("Hz", "A free rate in Hz", !sync),
+                ("SYNC", "Lock the rate to the host's tempo, and the LFO to the song position while it plays", sync),
+            ],
+        ) {
+            set(setter, &params.sync, i == 1);
+        }
+        let shape = params.shape.value();
+        if let Some(i) = choice(
+            ui,
+            button_area(mod_rect, 4),
+            [
+                ("TRIANGLE", "A steady sweep at an even speed, the classic flanger", shape == ShapeParam::Triangle),
+                ("SINE", "A smooth sweep that lingers at each end", shape == ShapeParam::Sine),
+            ],
+        ) {
+            set(setter, &params.shape, if i == 0 { ShapeParam::Triangle } else { ShapeParam::Sine });
+        }
 
-    knob(ui, setter, &params.manual, "MANUAL", "The shortest delay, the bottom of the sweep, in ms. Shorter moves the notches up", true, 0.0, knob_area(delay_rect, 0));
+        knob(ui, setter, &params.manual, "MANUAL", "The shortest delay, the bottom of the sweep, in ms. Shorter moves the notches up", true, 0.0, knob_area(delay_rect, 0));
+    }
     let zero = params.feedback.preview_normalized(0.0);
     knob(
         ui,
@@ -522,18 +582,20 @@ fn controls(ui: &mut egui::Ui, setter: &ParamSetter, rect: Rect, params: &Flange
         "Feeds the wet signal back into the delay for sharper, ringing peaks. Negative flips its polarity for a hollower sound",
         true,
         zero,
-        knob_area(delay_rect, 1),
+        knob_area(delay_rect, feedback_cell),
     );
-    let invert = params.invert.value();
-    if let Some(i) = choice(
-        ui,
-        button_area(delay_rect, 2),
-        [
-            ("NORMAL", "The swept delay as it is", !invert),
-            ("INVERT", "Flip the swept delay's polarity: the notches move to where the peaks were, and through zero cancels at the zero point", invert),
-        ],
-    ) {
-        set(setter, &params.invert, i == 1);
+    if advanced {
+        let invert = params.invert.value();
+        if let Some(i) = choice(
+            ui,
+            button_area(delay_rect, 2),
+            [
+                ("NORMAL", "The swept delay as it is", !invert),
+                ("INVERT", "Flip the swept delay's polarity: the notches move to where the peaks were, and through zero cancels at the zero point", invert),
+            ],
+        ) {
+            set(setter, &params.invert, i == 1);
+        }
     }
 
     knob(ui, setter, &params.mix, "MIX", "The flanged sound against the dry one. 50% gives the deepest notches; 0% is the dry signal untouched", true, 0.0, knob_area(out_rect, 0));

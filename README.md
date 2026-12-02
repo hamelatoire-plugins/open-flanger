@@ -6,8 +6,18 @@ LFO, locked to your song's tempo if you like, blended with the dry sound into a 
 filter, with feedback for the jet-plane whoosh and a through-zero mode for the tape-flange
 sound.
 
-<img src="docs/screenshots/plugin.png" alt="Open Flanger in Flange mode: the comb filter's response across the spectrum with its notches, the swept delay over time for the left and right channels, the LFO's triangle with a dot for each channel, input and output meters with a dry/wet bar, and the modulation, delay and output controls" width="760">
+<img src="docs/screenshots/simple.png" alt="Open Flanger in Flange mode in the simple view: the comb filter's response, the swept delay over time, the LFO, input and output meters with a dry/wet bar, and the rate, depth, feedback, mix and output knobs with the Hz or SYNC switch" width="760">
 
+The advanced view, with the shape, manual, stereo phase and invert, is the same window with the
+bottom row widened:
+
+<img src="docs/screenshots/plugin.png" alt="Open Flanger in Flange mode in the advanced view: the comb filter's response across the spectrum with its notches, the swept delay over time for the left and right channels, the LFO's triangle with a dot for each channel, input and output meters with a dry/wet bar, and the modulation, delay and output controls" width="760">
+
+- **Simple and advanced views**: SIMPLE (the default) shows the rate, depth, feedback, mix and
+  output, with the Hz or SYNC switch. ADVANCED adds the LFO shape, manual, stereo phase and
+  invert. The view only changes what's drawn: hidden settings keep working as set, and the
+  simple view says which ones are away from their defaults. See
+  [ADR 0012](docs/adr/0012-simple-and-advanced-views.md).
 - **Two modes**: **Flange** (the swept delay against the dry signal) and **Through-zero** (the
   swept delay against a fixed reference delay in the middle of the sweep, so the delay between
   them passes through zero, as when two tape machines pass each other). Through-zero sounds
@@ -125,8 +135,9 @@ when inverted, that nothing produces NaNs or denormals at extreme settings or fr
 infinite input and the tail decays to silence, that it stays bounded at maximum positive and
 negative feedback, the soft clip, the synced rates and the phase locked to the song position,
 mono input, that switching mode or polarity doesn't click, that every preset names real
-parameters in range, sets them when applied and is recognised until a knob moves, and that
-processing never allocates.
+parameters in range, sets them when applied and is recognised until a knob moves, that
+processing never allocates, that the simple view names the advanced settings that are away from
+their defaults, and that the view is saved with the session.
 
 ## Releases
 
