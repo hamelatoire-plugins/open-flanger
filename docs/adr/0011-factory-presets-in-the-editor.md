@@ -8,6 +8,8 @@ The editor has a preset menu with eleven factory presets: Gentle Sweep, Jet Plan
 
 Applying a preset sets each parameter through the host like a knob move, so it's undoable and recorded by automation. There's no preset parameter and nothing extra saved with the session: the menu shows a preset's name for as long as every parameter matches it, and "Custom" once something moves.
 
+The same menu also holds the user's own presets, saved as files; they're described in [ADR 0013](0013-user-presets.md). The factory presets are unchanged by them.
+
 ## Considered Options
 
 - **A preset parameter the host can automate:** switching it would have to set every other parameter from the audio thread, which hosts don't expect, and its saved value could disagree with the knobs.
