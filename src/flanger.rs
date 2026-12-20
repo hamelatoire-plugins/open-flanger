@@ -18,6 +18,25 @@ const FEEDBACK_HIGH_CUT_HZ: f32 = 12_000.0;
 /// How fast a switch of mode or polarity crossfades.
 const SWITCH_MS: f32 = 20.0;
 
+/// How the LFO's value maps to delay (ADR 0017).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sweep {
+    /// Evenly in milliseconds.
+    Linear,
+    /// Evenly in octaves of delay, so the notches move at an even pace in pitch.
+    Log,
+}
+
+impl Sweep {
+    /// 0 for linear, 1 for log, the value the engine ramps between.
+    pub fn amount(self) -> f32 {
+        match self {
+            Self::Linear => 0.0,
+            Self::Log => 1.0,
+        }
+    }
+}
+
 /// How the wet signal is made (ADR 0006).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -33,14 +52,22 @@ pub fn longest_delay_ms() -> f32 {
     MAX_MANUAL_MS + MAX_DEPTH_MS
 }
 
-/// The swept tap's delay in ms for an LFO value of -1 to 1: from the manual delay up by the depth.
-pub fn swept_delay_ms(manual_ms: f32, depth_ms: f32, lfo: f32) -> f32 {
-    manual_ms + depth_ms * 0.5 * (lfo + 1.0)
+/// The swept tap's delay in ms for an LFO value of -1 to 1: from the manual delay up by the depth,
+/// along a straight line or a log curve. `log` is 0 for linear and 1 for log, and anywhere between
+/// while the engine crossfades a switch. `manual_ms` must be above 0.
+pub fn swept_delay_ms(manual_ms: f32, depth_ms: f32, lfo: f32, log: f32) -> f32 {
+    let at = 0.5 * (lfo + 1.0);
+    let linear = manual_ms + depth_ms * at;
+    if log <= 0.0 {
+        return linear;
+    }
+    let exponential = manual_ms * (1.0 + depth_ms / manual_ms).powf(at);
+    linear + log * (exponential - linear)
 }
 
 /// The through-zero reference tap's delay in ms: the middle of the sweep.
-pub fn reference_delay_ms(manual_ms: f32, depth_ms: f32) -> f32 {
-    manual_ms + depth_ms * 0.5
+pub fn reference_delay_ms(manual_ms: f32, depth_ms: f32, log: f32) -> f32 {
+    swept_delay_ms(manual_ms, depth_ms, 0.0, log)
 }
 
 fn feedback_high_cut_coef(sample_rate: f32) -> f32 {
@@ -93,6 +120,7 @@ pub fn soft_clip(x: f32) -> f32 {
 pub struct BlockSettings {
     pub mode: Mode,
     pub shape: Shape,
+    pub sweep: Sweep,
     pub rate: Rate,
     /// How far ahead the right channel's LFO runs of the left's, 0 to 0.5 of a cycle.
     pub stereo_phase: f32,
@@ -102,7 +130,7 @@ pub struct BlockSettings {
 
 impl Default for BlockSettings {
     fn default() -> Self {
-        Self { mode: Mode::Flange, shape: Shape::Triangle, rate: Rate::Hz(1.0), stereo_phase: 0.0, invert: false }
+        Self { mode: Mode::Flange, shape: Shape::Triangle, sweep: Sweep::Linear, rate: Rate::Hz(1.0), stereo_phase: 0.0, invert: false }
     }
 }
 
@@ -146,6 +174,8 @@ pub struct Flanger {
     feedback_filter: [OnePoleLowPass; MAX_CHANNELS],
     /// 0 in Flange mode, 1 in Through-zero, ramping between them.
     through_zero: f32,
+    /// 0 for the linear sweep, 1 for the log one, ramping between them.
+    log: f32,
     /// The swept tap's polarity, 1 or -1, ramping between them.
     polarity: f32,
     switch_step: f32,
@@ -164,6 +194,7 @@ impl Flanger {
             lines: [DelayLine::new(max_delay), DelayLine::new(max_delay)],
             feedback_filter: [fb; MAX_CHANNELS],
             through_zero: 0.0,
+            log: 0.0,
             polarity: 1.0,
             switch_step: 1.0 / (SWITCH_MS * 0.001 * sample_rate),
             settle: true,
@@ -181,6 +212,7 @@ impl Flanger {
             self.settle = false;
             self.through_zero = self.through_zero_target();
             self.polarity = self.polarity_target();
+            self.log = self.block.sweep.amount();
         }
     }
 
@@ -232,9 +264,10 @@ impl Flanger {
         self.through_zero += (tz_target - self.through_zero).clamp(-self.switch_step, self.switch_step);
         let pol_target = self.polarity_target();
         self.polarity += (pol_target - self.polarity).clamp(-2.0 * self.switch_step, 2.0 * self.switch_step);
-        let (tz, pol) = (self.through_zero, self.polarity);
+        self.log += (block.sweep.amount() - self.log).clamp(-self.switch_step, self.switch_step);
+        let (tz, pol, log) = (self.through_zero, self.polarity, self.log);
 
-        let reference_ms = reference_delay_ms(manual_ms, depth_ms);
+        let reference_ms = reference_delay_ms(manual_ms, depth_ms, log);
         let samples_per_ms = self.sample_rate / 1000.0;
         let mut frame = Frame { reference_ms, ..Frame::default() };
         let mut wet = [0.0f32; MAX_CHANNELS];
@@ -243,7 +276,7 @@ impl Flanger {
             let x = if input[c].is_finite() { input[c] } else { 0.0 };
             dry[c] = x;
             let p = phase + c as f64 * block.stereo_phase as f64;
-            let ms = swept_delay_ms(manual_ms, depth_ms, shape_value(block.shape, p));
+            let ms = swept_delay_ms(manual_ms, depth_ms, shape_value(block.shape, p), log);
             frame.delay_ms[c] = ms;
             frame.phase[c] = p.rem_euclid(1.0) as f32;
             // The taps are read before this sample goes in, so they're one sample nearer in the
@@ -319,6 +352,45 @@ mod tests {
     const MODES: [Mode; 2] = [Mode::Flange, Mode::ThroughZero];
 
     #[test]
+    fn both_sweeps_reach_the_same_ends() {
+        for (manual, depth) in [(0.1, 5.0), (5.0, 5.0), (1.0, 0.0)] {
+            for log in [0.0, 1.0] {
+                assert!((swept_delay_ms(manual, depth, -1.0, log) - manual).abs() < 1e-5);
+                assert!((swept_delay_ms(manual, depth, 1.0, log) - (manual + depth)).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn the_log_sweep_moves_evenly_in_octaves() {
+        let octaves = |a: f32, b: f32| (swept_delay_ms(0.5, 4.0, b, 1.0) / swept_delay_ms(0.5, 4.0, a, 1.0)).log2();
+        assert!((octaves(-1.0, -0.5) - octaves(0.5, 1.0)).abs() < 1e-4);
+        // The linear sweep is unchanged: halfway up the LFO is halfway up the delay.
+        assert_eq!(swept_delay_ms(0.5, 4.0, 0.0, 0.0), 2.5);
+    }
+
+    #[test]
+    fn the_reference_tap_is_where_the_log_sweep_is_halfway() {
+        for log in [0.0, 0.5, 1.0] {
+            assert_eq!(reference_delay_ms(0.3, 4.0, log), swept_delay_ms(0.3, 4.0, 0.0, log));
+        }
+    }
+
+    #[test]
+    fn switching_the_sweep_fades_instead_of_clicking() {
+        let input = sine(220.0, 0.5, 9_600);
+        let block = BlockSettings { rate: Rate::Hz(0.0), ..Default::default() };
+        let mut f = flanger(block);
+        let s = SampleSettings { manual_ms: 0.2, depth_ms: 5.0, ..Default::default() };
+        let (before, _) = run(&mut f, &s, &input[..4_800], None);
+        f.set_block(&BlockSettings { sweep: Sweep::Log, ..block }, &Transport::default());
+        let (after, _) = run(&mut f, &s, &input[4_800..], None);
+        let out: Vec<f32> = before.into_iter().chain(after).collect();
+        let largest = out[1_000..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(largest < 0.1, "a step of {largest}");
+    }
+
+    #[test]
     fn mix_zero_is_bit_transparent() {
         let mut input = noise(20_000, 3);
         input[5] = -0.0;
@@ -361,7 +433,7 @@ mod tests {
             assert_eq!(frame.reference_ms, 2.5);
         }
         assert!((lo - 0.5).abs() < 1e-3 && (hi - 4.5).abs() < 1e-3, "{lo} {hi}");
-        assert!(swept_delay_ms(MAX_MANUAL_MS, MAX_DEPTH_MS, 1.0) <= longest_delay_ms());
+        assert!(swept_delay_ms(MAX_MANUAL_MS, MAX_DEPTH_MS, 1.0, 0.0) <= longest_delay_ms());
     }
 
     #[test]
@@ -547,7 +619,7 @@ mod tests {
             for i in 0..20_000 {
                 if i % 512 == 0 {
                     let mode = if (i / 512) % 2 == 0 { Mode::Flange } else { Mode::ThroughZero };
-                    let block = BlockSettings { mode, shape: Shape::Sine, rate: Rate::Sync(Division::Half), stereo_phase: 0.3, invert: i % 1024 == 0 };
+                    let block = BlockSettings { mode, shape: Shape::Sine, rate: Rate::Sync(Division::Half), stereo_phase: 0.3, invert: i % 1024 == 0, sweep: if i % 4096 < 2048 { Sweep::Log } else { Sweep::Linear } };
                     f.set_block(&block, &Transport { playing: true, tempo: Some(128.0), pos_beats: Some(i as f64 / 1000.0) });
                 }
                 let s = SampleSettings { manual_ms: 0.4, depth_ms: 4.0, feedback: 0.7, mix: 0.5, output_gain: 1.0 };

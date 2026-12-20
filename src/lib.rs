@@ -3,14 +3,18 @@ use nice_plug_egui::EguiEditorState;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
+mod accessibility;
 pub mod delay;
 mod editor;
 pub mod flanger;
+#[cfg(test)]
+mod host_tests;
 pub mod lfo;
 pub mod presets;
+pub mod update_check;
 pub mod user_presets;
 
-use flanger::{BlockSettings, Flanger, Mode, SampleSettings, MAX_CHANNELS, MAX_DEPTH_MS, MAX_FEEDBACK, MAX_MANUAL_MS, MIN_DELAY_MS};
+use flanger::{BlockSettings, Flanger, Mode, SampleSettings, Sweep, MAX_CHANNELS, MAX_DEPTH_MS, MAX_FEEDBACK, MAX_MANUAL_MS, MIN_DELAY_MS};
 use lfo::{Division, Rate, Shape};
 
 /// The meters' floor, in dB.
@@ -96,6 +100,25 @@ impl ShapeParam {
         match self {
             Self::Triangle => Shape::Triangle,
             Self::Sine => Shape::Sine,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SweepParam {
+    #[id = "linear"]
+    #[name = "Linear"]
+    Linear,
+    #[id = "log"]
+    #[name = "Log"]
+    Log,
+}
+
+impl SweepParam {
+    pub fn sweep(self) -> Sweep {
+        match self {
+            Self::Linear => Sweep::Linear,
+            Self::Log => Sweep::Log,
         }
     }
 }
@@ -194,6 +217,9 @@ pub struct FlangerParams {
     pub mode: EnumParam<ModeParam>,
     #[id = "shape"]
     pub shape: EnumParam<ShapeParam>,
+    /// How the LFO's value maps to delay (ADR 0017). Linear is what sessions saved before it have.
+    #[id = "sweep"]
+    pub sweep: EnumParam<SweepParam>,
     /// Lock the LFO's rate to the host's tempo instead of Hz.
     #[id = "sync"]
     pub sync: BoolParam,
@@ -249,6 +275,7 @@ impl Default for FlangerParams {
         Self {
             mode: EnumParam::new("Mode", ModeParam::Flange),
             shape: EnumParam::new("Shape", ShapeParam::Triangle),
+            sweep: EnumParam::new("Sweep", SweepParam::Linear),
             sync: BoolParam::new("Sync", false),
             rate: FloatParam::new("Rate", 0.25, FloatRange::Skewed { min: 0.02, max: 10.0, factor: FloatRange::skew_factor(-2.0) })
                 .with_unit(" Hz")
@@ -291,6 +318,7 @@ impl FlangerParams {
         }
         [
             ("Shape", changed(&self.shape)),
+            ("Sweep", changed(&self.sweep)),
             ("Manual", changed(&self.manual)),
             ("Stereo phase", changed(&self.stereo_phase)),
             ("Invert", changed(&self.invert)),
@@ -312,6 +340,7 @@ impl FlangerParams {
         BlockSettings {
             mode: self.mode.value().mode(),
             shape: self.shape.value().shape(),
+            sweep: self.sweep.value().sweep(),
             rate: self.lfo_rate(),
             stereo_phase: self.stereo_phase.value() / 360.0,
             invert: self.invert.value(),

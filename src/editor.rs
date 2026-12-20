@@ -1,8 +1,10 @@
-use crate::flanger::{magnitude, reference_delay_ms, swept_delay_ms, MAX_CHANNELS};
+use crate::accessibility::key_step;
+use crate::flanger::{magnitude, reference_delay_ms, MAX_CHANNELS};
 use crate::lfo::shape_value;
 use crate::presets::{current, KEPT, PRESETS};
+use crate::update_check::{self, Notice, Updates};
 use crate::user_presets::{Factory, PresetMenu};
-use crate::{FlangerParams, ModeParam, OpenFlanger, ShapeParam, Shared, FLOOR_DB};
+use crate::{FlangerParams, ModeParam, OpenFlanger, ShapeParam, Shared, SweepParam, FLOOR_DB};
 use egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape as Path, Stroke, Vec2};
 use nice_plug::{context::gui::GuiContext, editor::dpi::LogicalSize, prelude::*};
 use nice_plug_egui::{
@@ -28,7 +30,8 @@ const REFERENCE: Color32 = Color32::from_rgb(240, 190, 90);
 const NEGATIVE: Color32 = Color32::from_rgb(240, 160, 70);
 const LEVEL: Color32 = Color32::from_rgb(90, 200, 130);
 const HOT: Color32 = Color32::from_rgb(235, 80, 70);
-const DIM: Color32 = Color32::from_gray(80);
+/// The smallest grey that passes 4.5:1 as text on every panel (ADR 0018).
+const DIM: Color32 = Color32::from_gray(136);
 
 const WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(1000.0, 660.0);
 const MIN_SIZE: LogicalSize<f32> = LogicalSize::new(940.0, 620.0);
@@ -59,6 +62,7 @@ pub fn create(editor_state: Arc<EguiEditorState>, params: Arc<FlangerParams>, sh
             presets: PresetMenu::new(OpenFlanger::NAME, OpenFlanger::CLAP_ID, &KEPT, params.user_preset.clone()),
             params,
             shared,
+            updates: Updates::new(),
             gui: None,
             meters: Meters::default(),
             history: VecDeque::with_capacity(HISTORY),
@@ -108,6 +112,8 @@ pub struct FlangerEditor {
     history: VecDeque<Snapshot>,
     /// The preset menu, with the user presets (ADR 0013).
     presets: PresetMenu,
+    /// The opt-in update check (ADR 0015).
+    updates: Updates,
 }
 
 impl NiceEguiApp for FlangerEditor {
@@ -124,6 +130,8 @@ impl NiceEguiApp for FlangerEditor {
         ctx.set_global_style(style);
         self.gui = Some(gui);
         self.presets.refresh();
+        // Only does anything if the user has turned the update check on (ADR 0015).
+        self.updates.start();
         Ok(())
     }
 
@@ -145,6 +153,7 @@ impl NiceEguiApp for FlangerEditor {
         self.history.push_back(snapshot(shared));
         let (meters, history) = (&self.meters, &self.history);
         let presets = &mut self.presets;
+        let updates = &mut self.updates;
         let advanced = params.advanced_view.load(Ordering::Relaxed);
         ui.ctx().request_repaint();
 
@@ -152,7 +161,7 @@ impl NiceEguiApp for FlangerEditor {
             .min_size(Vec2::new(MIN_SIZE.width, MIN_SIZE.height))
             .show(ui, |ui| {
                 egui::Frame::default().inner_margin(10.0).show(ui, |ui| {
-                    top_bar(ui, gui, setter, params, shared, presets);
+                    top_bar(ui, gui, setter, params, shared, presets, updates);
                     ui.add_space(6.0);
 
                     let full = ui.available_rect_before_wrap();
@@ -202,6 +211,7 @@ fn top_bar(
     params: &FlangerParams,
     shared: &Shared,
     presets: &mut PresetMenu,
+    updates: &mut Updates,
 ) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("OPEN FLANGER").size(17.0).strong().color(Color32::from_gray(225)));
@@ -234,19 +244,55 @@ fn top_bar(
                 params.advanced_view.store(value, Ordering::Relaxed);
             }
         }
-        ui.add_space(20.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            update_menu(ui, updates);
+            let tempo = shared.tempo.load(Ordering::Relaxed);
+            let playing = shared.playing.load(Ordering::Relaxed);
+            let text = if tempo > 0.0 { format!("{tempo:.1} BPM") } else { "no host tempo (120 BPM)".to_owned() };
+            ui.label(RichText::new(text).color(if playing { ACCENT } else { LABEL }));
+        });
+    });
+    // The presets have a row of their own: with their buttons they don't fit beside the rest.
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
         ui.label(RichText::new("PRESET").color(LABEL));
         let factory: Vec<Factory> = PRESETS.iter().map(|p| Factory { name: p.name, description: p.description }).collect();
         let selected = current(params).and_then(|c| PRESETS.iter().position(|p| p.name == c.name));
         if let Some(preset) = presets.ui(ui, params, gui, &factory, selected).and_then(|i| PRESETS.get(i)) {
             preset.apply(params, gui);
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let tempo = shared.tempo.load(Ordering::Relaxed);
-            let playing = shared.playing.load(Ordering::Relaxed);
-            let text = if tempo > 0.0 { format!("{tempo:.1} BPM") } else { "no host tempo (120 BPM)".to_owned() };
-            ui.label(RichText::new(text).color(if playing { ACCENT } else { LABEL }));
-        });
+    });
+}
+
+/// The top bar's update menu (ADR 0015): the notice when a newer release is out, and the opt-in
+/// setting. The text says what is sent. Nothing is downloaded or installed.
+fn update_menu(ui: &mut egui::Ui, updates: &mut Updates) {
+    let notice: Option<Notice> = updates.visible();
+    let label = match &notice {
+        Some(_) => RichText::new("New version").color(NEGATIVE).strong(),
+        None => RichText::new("Updates"),
+    };
+    egui::ComboBox::from_id_salt("update-menu").width(90.0).selected_text(label).show_ui(ui, |ui| {
+        ui.set_max_width(280.0);
+        if let Some(n) = &notice {
+            ui.label(format!("{} is out.", n.tag));
+            if ui.button("Open release page").clicked() {
+                update_check::open_release_page(&n.url);
+            }
+            if ui.button("Skip this version").clicked() {
+                updates.skip(&n.tag);
+            }
+            if ui.button("Dismiss").clicked() {
+                updates.dismiss();
+            }
+            ui.separator();
+        }
+        let mut on = updates.state.enabled;
+        if ui.checkbox(&mut on, "Check for updates").changed() {
+            updates.set_enabled(on);
+        }
+        let note = "Off by default. When on, at most once a day, it asks GitHub for the latest release. Sent: your IP address and this plugin's version. Nothing is downloaded or installed.";
+        ui.add(egui::Label::new(RichText::new(note).small()).wrap());
     });
 }
 
@@ -275,7 +321,7 @@ fn response_view(ui: &mut egui::Ui, rect: Rect, params: &FlangerParams, shared: 
     let sample_rate = shared.sample_rate.load(Ordering::Relaxed).max(1.0);
     let (manual, depth) = (params.manual.value(), params.depth.value());
     let through_zero = params.mode.value() == ModeParam::ThroughZero;
-    let reference = through_zero.then(|| reference_delay_ms(manual, depth));
+    let reference = through_zero.then(|| reference_delay_ms(manual, depth, params.sweep.value().sweep().amount()));
     let (invert, feedback, mix) = (params.invert.value(), params.feedback.value(), params.mix.value());
     let stereo = shared.channels.load(Ordering::Relaxed) > 1;
     let delays = last.copied().unwrap_or([manual; MAX_CHANNELS]);
@@ -330,7 +376,7 @@ fn hz_text(v: f32) -> String {
 
 /// The range of delays the trace shows, in ms, and its grid step.
 fn scale(params: &FlangerParams) -> (f32, f32) {
-    let most = swept_delay_ms(params.manual.value(), params.depth.value(), 1.0);
+    let most = params.manual.value() + params.depth.value();
     let step = if most > 5.0 { 1.0 } else if most > 2.0 { 0.5 } else if most > 1.0 { 0.25 } else { 0.1 };
     let top = ((most + step * 0.5) / step).ceil() * step;
     (top, step)
@@ -359,7 +405,7 @@ fn sweep_view(ui: &mut egui::Ui, rect: Rect, params: &FlangerParams, shared: &Sh
     painter.rect_filled(Rect::from_x_y_ranges(plot.x_range(), y_of(manual + depth)..=y_of(manual)), 0.0, ACCENT.gamma_multiply(0.07));
     let through_zero = params.mode.value() == ModeParam::ThroughZero;
     if through_zero {
-        let y = y_of(reference_delay_ms(manual, depth));
+        let y = y_of(reference_delay_ms(manual, depth, params.sweep.value().sweep().amount()));
         painter.add(Path::dashed_line(&[Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.5, REFERENCE), 6.0, 4.0));
         painter.text(Pos2::new(plot.right() - 16.0, y - 3.0), Align2::RIGHT_BOTTOM, "reference (zero point)", FontId::proportional(10.0), REFERENCE);
     }
@@ -469,9 +515,12 @@ fn level_meters(ui: &mut egui::Ui, rect: Rect, meters: &Meters, shared: &Shared,
 fn choice(ui: &mut egui::Ui, area: Rect, options: [(&str, &str, bool); 2]) -> Option<usize> {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
     child.spacing_mut().item_spacing = Vec2::new(4.0, 8.0);
+    // Little padding, so the longest names stay on one line at the minimum window width.
+    child.spacing_mut().button_padding.x = 1.0;
     let mut clicked = None;
     for (i, (text, hover, selected)) in options.into_iter().enumerate() {
-        if child.add_sized([area.width(), 24.0], egui::Button::selectable(selected, text)).on_hover_text(hover).clicked() && !selected {
+        let button = egui::Button::selectable(selected, RichText::new(text).size(12.0)).wrap_mode(egui::TextWrapMode::Extend);
+        if child.add_sized([area.width(), 24.0], button).on_hover_text(hover).clicked() && !selected {
             clicked = Some(i);
         }
     }
@@ -511,12 +560,12 @@ fn simple_toggles(ui: &mut egui::Ui, setter: &ParamSetter, rect: Rect, params: &
     }
 }
 
-/// The knobs along the bottom: the simple view's five, or the advanced view's ten in three
+/// The knobs along the bottom: the simple view's five, or the advanced view's eleven cells in three
 /// sections.
 fn controls(ui: &mut egui::Ui, setter: &ParamSetter, rect: Rect, params: &FlangerParams, shared: &Shared, advanced: bool) {
     let gap = 10.0;
     // The simple view has the modulation's rate and depth, the feedback and the mix and output.
-    let cells = if advanced { 10.0 } else { 5.0 };
+    let cells = if advanced { 11.0 } else { 5.0 };
     let cell = (rect.width() - 2.0 * gap) / cells;
     let mut left = rect.left();
     let mut section = |cells: f32| {
@@ -525,15 +574,15 @@ fn controls(ui: &mut egui::Ui, setter: &ParamSetter, rect: Rect, params: &Flange
         r
     };
     let mod_rect = section(if advanced { 5.0 } else { 2.0 });
-    let delay_rect = section(if advanced { 3.0 } else { 1.0 });
+    let delay_rect = section(if advanced { 4.0 } else { 1.0 });
     let out_rect = section(2.0);
     // The feedback is the delay section's first knob in the simple view, its second in the advanced.
     let feedback_cell = if advanced { 1 } else { 0 };
     let knob_area = |r: Rect, i: usize| Rect::from_min_size(Pos2::new(r.left() + cell * i as f32, r.top() + 30.0), Vec2::new(cell, 84.0));
     let button_area = |r: Rect, i: usize| {
         Rect::from_min_max(
-            Pos2::new(r.left() + cell * i as f32 + 10.0, r.top() + 34.0),
-            Pos2::new(r.left() + cell * (i + 1) as f32 - 10.0, r.top() + 100.0),
+            Pos2::new(r.left() + cell * i as f32 + 6.0, r.top() + 34.0),
+            Pos2::new(r.left() + cell * (i + 1) as f32 - 6.0, r.top() + 100.0),
         )
     };
 
@@ -608,6 +657,17 @@ fn controls(ui: &mut egui::Ui, setter: &ParamSetter, rect: Rect, params: &Flange
         ) {
             set(setter, &params.invert, i == 1);
         }
+        let sweep = params.sweep.value();
+        if let Some(i) = choice(
+            ui,
+            button_area(delay_rect, 3),
+            [
+                ("LINEAR", "The delay sweeps evenly in milliseconds", sweep == SweepParam::Linear),
+                ("LOG", "The delay sweeps evenly in octaves, so the notches move at an even pace and linger less at the long end", sweep == SweepParam::Log),
+            ],
+        ) {
+            set(setter, &params.sweep, if i == 0 { SweepParam::Linear } else { SweepParam::Log });
+        }
     }
 
     knob(ui, setter, &params.mix, "MIX", "The flanged sound against the dry one. 50% gives the deepest notches; 0% is the dry signal untouched", true, 0.0, knob_area(out_rect, 0));
@@ -644,6 +704,19 @@ fn knob<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, param: &P, label: &st
     if response.drag_stopped() {
         setter.end_set_parameter(param);
     }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, enabled, format!("{label}: {param}")));
+    // With focus, the arrow keys and Page Up and Down turn the knob (ADR 0018). The filter keeps
+    // egui from moving the focus with the same arrows.
+    if response.has_focus() {
+        let arrows = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
+        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
+        let step = key_step(ui);
+        if step != 0.0 {
+            setter.begin_set_parameter(param);
+            setter.set_parameter_normalized(param, stepped(param, param.unmodulated_normalized_value(), step));
+            setter.end_set_parameter(param);
+        }
+    }
 
     let painter = ui.painter();
     let centre = knob_rect.center();
@@ -666,6 +739,9 @@ fn knob<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, param: &P, label: &st
     painter.add(Path::line(arc(origin.min(value), origin.max(value)), Stroke::new(4.0, accent)));
     let hovered = response.hovered() || response.dragged();
     painter.circle_filled(centre, radius - 6.0, Color32::from_gray(if hovered { 70 } else { 55 }));
+    if response.has_focus() {
+        painter.circle_stroke(centre, radius + 3.0, Stroke::new(2.0, TEXT));
+    }
     let angle = start + sweep * value;
     painter.line_segment(
         [centre + Vec2::angled(angle) * (radius - 14.0), centre + Vec2::angled(angle) * (radius - 7.0)],
@@ -685,4 +761,46 @@ fn knob<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, param: &P, label: &st
         FontId::proportional(12.0),
         if enabled { LABEL } else { DIM },
     );
+}
+
+/// `value` moved by `step`, both normalized. A parameter with steps coarser than that (a choice,
+/// or a whole number of degrees) would round straight back, so the step doubles until the value
+/// changes, which lands on the neighbouring one.
+fn stepped<P: Param>(param: &P, value: f32, step: f32) -> f32 {
+    let mut step = step;
+    let mut moved = (value + step).clamp(0.0, 1.0);
+    while param.preview_plain(moved) == param.preview_plain(value) && moved > 0.0 && moved < 1.0 {
+        step *= 2.0;
+        moved = (value + step).clamp(0.0, 1.0);
+    }
+    moved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accessibility::contrast;
+
+    #[test]
+    fn text_colours_pass_contrast_on_every_panel() {
+        let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+        for background in [BACKGROUND, PANEL, GRAPH] {
+            for text in [LABEL, TEXT, DIM, NEGATIVE, ACCENT, REFERENCE] {
+                let ratio = contrast(rgb(text), rgb(background));
+                assert!(ratio >= 4.5, "{text:?} on {background:?}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_keyboard_moves_stepped_parameters() {
+        let params = FlangerParams::default();
+        let phase = &params.stereo_phase;
+        let at = phase.preview_normalized(90.0);
+        assert_eq!(phase.preview_plain(stepped(phase, at, 0.001)), 91.0);
+        assert_eq!(phase.preview_plain(stepped(phase, at, -0.001)), 89.0);
+        let division = &params.division;
+        let at = division.preview_normalized(crate::DivisionParam::Bar1);
+        assert_eq!(division.preview_plain(stepped(division, at, 0.01)), crate::DivisionParam::HalfDotted);
+    }
 }

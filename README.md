@@ -1,6 +1,6 @@
 # Open Flanger
 
-A stereo flanger in VST3 and CLAP formats (plus Audio Unit on macOS), written in Rust with
+A stereo flanger in VST3 and CLAP formats (plus Audio Units, v2 and v3, on macOS), written in Rust with
 [nice-plug](https://codeberg.org/RustAudio/nice-plug) and egui: a very short delay swept by an
 LFO, locked to your song's tempo if you like, blended with the dry sound into a moving comb
 filter, with feedback for the jet-plane whoosh and a through-zero mode for the tape-flange
@@ -14,8 +14,8 @@ bottom row widened:
 <img src="docs/screenshots/plugin.png" alt="Open Flanger in Flange mode in the advanced view: the comb filter's response across the spectrum with its notches, the swept delay over time for the left and right channels, the LFO's triangle with a dot for each channel, input and output meters with a dry/wet bar, and the modulation, delay and output controls" width="760">
 
 - **Simple and advanced views**: SIMPLE (the default) shows the rate, depth, feedback, mix and
-  output, with the Hz or SYNC switch. ADVANCED adds the LFO shape, manual, stereo phase and
-  invert. The view only changes what's drawn: hidden settings keep working as set, and the
+  output, with the Hz or SYNC switch. ADVANCED adds the LFO shape, manual, stereo phase,
+  invert and the sweep law. The view only changes what's drawn: hidden settings keep working as set, and the
   simple view says which ones are away from their defaults. See
   [ADR 0012](docs/adr/0012-simple-and-advanced-views.md).
 - **Two modes**: **Flange** (the swept delay against the dry signal) and **Through-zero** (the
@@ -27,6 +27,8 @@ bottom row widened:
   same way on every playback. A **triangle** LFO for the classic even sweep, or a **sine**.
 - **Manual** (0.1 to 5 ms), the shortest delay, where the highest notches sit, and **Depth**
   (0 to 5 ms), how far the LFO sweeps the delay up from there. At 0 depth it's a static comb.
+- **Sweep**: LINEAR moves the delay evenly in ms; LOG moves it evenly in octaves, so the notches
+  keep an even pace. See [ADR 0017](docs/adr/0017-log-sweep.md).
 - **Stereo phase**: how far ahead the right channel's LFO runs of the left's, up to 180°.
 - **Feedback** from -90% to +90% for sharper, ringing peaks, through a high-cut and a soft clip
   in the loop, so it stays musical and can't run away. Negative feedback gives the hollower
@@ -47,6 +49,11 @@ bottom row widened:
   where each channel is in it, the mix, and **input and output meters**.
 - Mono or stereo, with no latency. Drag the corner to resize the window. Drag a knob up or down
   to turn it, hold Shift for fine steps, and double-click to reset it.
+- **Keyboard**: Tab moves between controls; a focused knob turns with the arrow keys and Page Up
+  or Down (Shift for fine steps). See [ADR 0018](docs/adr/0018-accessibility.md).
+- **Update notice**, off by default: turn **Check for updates** on in the **Updates** menu and the
+  plugin asks GitHub at most once a day whether a newer release is out. It sends your IP address
+  and the plugin's version, and downloads nothing. See [ADR 0015](docs/adr/0015-update-notice.md).
 
 <img src="docs/screenshots/through-zero.png" alt="Open Flanger in Through-zero mode with Invert at 100% mix: the response with deep notches, and the sweep crossing a dashed reference line marked as the zero point" width="760">
 
@@ -88,6 +95,10 @@ hosts that only load Audio Units. It's the CLAP wrapped with
 on its own. To build it on a Mac, run `./au/build.sh` after
 `cargo xtask bundle-universal flanger --release`. CI checks it with Apple's `auval`.
 
+It also has `OpenFlanger AUv3.app`, the same plugin as an AUv3 extension, for hosts that load only
+AUv3. Put it in `/Applications` and open it once. Build it with `./au/build-auv3.sh`, which needs
+Xcode. See [ADR 0019](docs/adr/0019-auv3.md).
+
 The macOS builds aren't signed, so macOS blocks them at first. After copying them to
 `~/Library/Audio/Plug-Ins/VST3`, `~/Library/Audio/Plug-Ins/CLAP` and
 `~/Library/Audio/Plug-Ins/Components`, clear the quarantine flag with
@@ -128,8 +139,8 @@ It writes the installer to `target/installer/`.
 Download `open-flanger-<version>-macos.pkg` from the
 [latest release](https://github.com/hamelatoire-plugins/open-flanger/releases/latest) and open it.
 Choose **Customize** to untick formats. The plugin (universal: Apple Silicon and Intel) goes to
-`/Library/Audio/Plug-Ins/VST3`, `.../CLAP` and `.../Components` (the Audio Unit),
-so the installer asks for an administrator password. Open a newer one to update.
+`/Library/Audio/Plug-Ins/VST3`, `.../CLAP` and `.../Components` (the Audio Unit), and the AUv3 app to
+`/Applications`, so the installer asks for an administrator password. Open a newer one to update.
 
 The package isn't signed or notarized yet, so macOS refuses to open it at first:
 
@@ -146,7 +157,7 @@ delete its bundles from the folders above, then forget its receipts:
 
 ```sh
 pkgutil --pkgs | grep com.hamelatoire.open-flanger
-sudo pkgutil --forget com.hamelatoire.open-flanger.vst3   # and .clap, .au
+sudo pkgutil --forget com.hamelatoire.open-flanger.vst3   # and .clap, .au, .auv3
 ```
 
 To build the package yourself on a Mac, bundle the plugin and the Audio Unit as above, then run
@@ -192,7 +203,9 @@ negative feedback, the soft clip, the synced rates and the phase locked to the s
 mono input, that switching mode or polarity doesn't click, that every preset names real
 parameters in range, sets them when applied and is recognised until a knob moves, that
 processing never allocates, that the simple view names the advanced settings that are away from
-their defaults, and that the view is saved with the session.
+their defaults, and that the view is saved with the session. They also check that the output doesn't depend on
+the host's block size, the log sweep, the update check without any network request, the text
+contrast and the keyboard steps.
 
 ## Releases
 
@@ -206,7 +219,7 @@ label to the pull request before merging it:
 | `release:major` | 0.1.4 → 1.0.0   |
 
 A merge without one of these labels publishes nothing. The release has the VST3 and CLAP
-bundles for Windows, Linux and macOS attached, the Audio Unit in the macOS zip, and the Windows and macOS
+bundles for Windows, Linux and macOS attached, the Audio Units in the macOS zip, and the Windows and macOS
 installers, and the Linux packages (.deb, .rpm and Arch). To publish a specific version, push a tag such as `v0.2.0`. See
 [ADR 0008](docs/adr/0008-release-label-on-the-pull-request.md).
 
